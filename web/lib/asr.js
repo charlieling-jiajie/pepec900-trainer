@@ -5,7 +5,8 @@
  * - 微信内置浏览器 / 手机端默认不启用（见 asrEnv）
  *
  * 准确率相关（详见 docs/asr-accuracy.md）：
- * - 送识别前先掐头去尾静音 + 峰值归一，减少 Whisper 在静音上的幻觉
+ * - 送识别前先高通 + 掐头去尾静音（留 150ms 防切首辅音）+ RMS 归一，
+ *   减少 Whisper 在静音上的幻觉；峰值归一会被单个爆音带偏，故改 RMS 为主
  * - beam search（num_beams）替代贪心解码，对口音/噪音更稳
  * - 不使用「参考句偏置」：训练器靠 ASR 当独立裁判，偏置会掩盖真实读错
  */
@@ -50,8 +51,17 @@ export async function loadASR(onProgress) {
  * 识别前预处理：掐掉头尾静音、峰值归一。
  * 静音不承载信息，却容易让 Whisper 短音频幻觉出无关词。
  */
-function prepAudio(samples) {
+export function prepAudio(samples) {
   const sr = 16000;
+  // 80Hz 一阶高通：去掉手机录音的低频隆隆声/手持噪声（仅 ASR 路径，DTW 吃原声）
+  const hp = new Float32Array(samples.length);
+  const rc = 1 / (2 * Math.PI * 80), dt = 1 / sr, alpha = rc / (rc + dt);
+  let prevIn = 0, prevOut = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const y = alpha * (prevOut + samples[i] - prevIn);
+    hp[i] = y; prevIn = samples[i]; prevOut = y;
+  }
+  samples = hp;
   const frame = Math.round(sr * 0.01);            // 10ms 帧
   const rms = [];
   for (let i = 0; i + frame <= samples.length; i += frame) {
@@ -66,25 +76,32 @@ function prepAudio(samples) {
   while (lo <= hi && rms[lo] < gate) lo++;
   while (hi >= lo && rms[hi] < gate) hi--;
   if (lo > hi) { lo = 0; hi = rms.length - 1; }   // 全程低电平：不裁剪
-  const a = Math.max(0, (lo - 1)) * frame;
-  const b = Math.min(samples.length, (hi + 2) * frame);
+  const pad = 15;   // 150ms：首尾弱辅音（t/k/s）能量低，留边防切掉
+  const a = Math.max(0, (lo - pad)) * frame;
+  const b = Math.min(samples.length, (hi + pad + 1) * frame);
   let out = samples.subarray(a, Math.max(b, a + 1));
-  // 峰值归一到 0.9
-  let mx = 1e-6;
-  for (let i = 0; i < out.length; i++) mx = Math.max(mx, Math.abs(out[i]));
-  const gain = 0.9 / mx;
+  // RMS 归一到 0.12，峰值封顶 0.9，增益上限 24x（防把底噪一起放大成幻觉）
+  let mx = 1e-6, sq = 0;
+  for (let i = 0; i < out.length; i++) { mx = Math.max(mx, Math.abs(out[i])); sq += out[i] * out[i]; }
+  const outRms = Math.sqrt(sq / Math.max(1, out.length)) || 1e-6;
+  const gain = Math.min(0.9 / mx, 0.12 / outRms, 24);
   const norm = new Float32Array(out.length);
   for (let i = 0; i < out.length; i++) norm[i] = out[i] * gain;
   return norm;
 }
 
 /** @param {Float32Array} samples 16kHz 单声道 */
-export async function transcribe(samples, onProgress) {
+export async function transcribe(samples, onProgress, opts = {}) {
   if (!samples || !samples.length) throw new Error('录音为空，无法识别');
   if (samples.length < 1600) throw new Error('录音太短（<0.1 秒），无法识别');
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak < 0.01) throw new Error('录音音量太低，请靠近手机重录');
   const asr = await loadASR(onProgress);
-  const audio = new Float32Array(prepAudio(samples));
+  const audio = new Float32Array(opts.prep === false ? samples : prepAudio(samples));
+  // 按时长限制输出长度，防静音/噪声诱发幻觉长尾（与参考句无关，不构成偏置）
+  const maxNew = Math.min(224, Math.max(32, Math.ceil(audio.length / 16000 * 10) + 10));
   // num_beams 走 beam search：transformers.js 会把多余参数透传给 model.generate
-  const out = await asr(audio, { num_beams: 5 });
+  const out = await asr(audio, { num_beams: opts.numBeams || 5, max_new_tokens: maxNew });
   return String((out && out.text) || '').trim();
 }

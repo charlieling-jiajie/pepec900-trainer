@@ -150,6 +150,7 @@ PRON = {
     "lko": "lima kilo oscar",
     "llk": "lima lima kilo",
     "lmn": "lima mike november",
+    "lda": "l d a",
     "ln": "lima november",
     "lv": "lima victor",
     "lx": "lima x-ray",
@@ -260,6 +261,11 @@ def clean(text: str) -> str:
         (r"\bAat\b", "A at"),
         (r"\bft\b", "feet"),
         (r"\bRNPapproach\b", "RNP approach"),
+        (r"\bRNAVapproach\b", "RNAV approach"),
+        (r"\bLDAapproach\b", "LDA approach"),
+        (r"\bRNAVdue\b", "RNAV due"),
+        (r"\bSELCALCODE\b", "SELCAL CODE"),
+        (r"\bSELCALcheck\b", "SELCAL check"),
     ]
     for pat, rep in fixes:
         t = re.sub(pat, rep, t)
@@ -272,7 +278,11 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-ABBR_MAP = {"fl": "flight level"}   # 缩写 -> 口语展开；FL 走 early rule，需预置
+# 缩写 -> 口语展开。预置全表：前端 diff.js 靠 meta.abbr 还原 Whisper 的缩写写法，
+# 只收录语料里出现过的 token 会漏掉 LOC/HUR/CAT 这类识别结果写法。
+ABBR_MAP = {"fl": "flight level", **PRON, **{k.lower(): v for k, v in SPECIAL.items()},
+            **{k.lower(): v for k, v in WORD_ABBR.items()},
+            **{k.lower(): " ".join(k.lower()) for k in LETTER_ABBR}}
 
 
 def expand_segment(t: str, protect_head: bool = False):

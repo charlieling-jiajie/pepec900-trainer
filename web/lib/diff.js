@@ -24,25 +24,57 @@ const LETTER = {
   whiskey: 'w', xray: 'x', yankee: 'y', zulu: 'z',
 };
 const DOT = { decimal: 1, point: 1, dot: 1 };
+const TENS = {
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+  sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50,
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+// Whisper 常把复合词拆开写（stand by / take off），两侧统一成拆开形式再比
+const COMPOUND = {
+  standby: 'stand by', takeoff: 'take off', pushback: 'push back',
+  readback: 'read back', xray: 'x ray', cannot: 'can not',
+  dont: 'do not', doesnt: 'does not', cant: 'can not', wont: 'will not',
+  isnt: 'is not', arent: 'are not', didnt: 'did not', havent: 'have not',
+  willco: 'wilco',
+};
+// 语料 meta.abbr 之外的兜底展开（与 data/pron.txt / build_corpus.py 保持一致）
+const DEFAULT_ABBR = {
+  loc: 'localizer', lda: 'l d a', hur: 'hotel uniform romeo',
+  ams: 'a m s', jfk: 'juliett foxtrot kilo', lv: 'lima victor',
+  st: 'sierra tango', sy: 'sierra yankee',
+  iiib: 'india india india bravo', iiic: 'india india india charlie',
+};
 
 /** 文本 → 词数组（小写，去掉标点） */
 export function tokenize(text) {
   return String(text || '')
     .toLowerCase()
     .replace(/[’']/g, '')
+    .replace(/(\d),(?=\d)/g, '$1')          // 千分位：10,000 -> 10000
+    .replace(/\bwill co\b/g, 'wilco')
     .replace(/[^a-z0-9.\s-]/g, ' ')
+    .replace(/-/g, ' ')                     // x-ray / twenty-four / go-around
     .replace(/\s+/g, ' ')
     .trim()
     .split(' ')
     .map(w => w.replace(/^\.+|\.+$/g, ''))   // 去掉句末句点，保留 121.5 这类小数点
-    .filter(Boolean);
+    .filter(Boolean)
+    .flatMap(w => (COMPOUND[w] || w).split(' '));
 }
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 把识别文本里的缩写还原成训练用的口语展开：VOR -> v o r */
 export function expandAbbr(text, abbr = {}) {
+  abbr = { ...DEFAULT_ABBR, ...abbr };
   let h = ' ' + String(text || '').toLowerCase() + ' ';
+  // CAT IIIB / CAT 3B -> category tree bravo（Whisper 常见写法）
+  h = h.replace(/\bcat\s*(iii|ii|i|3|2|1)\s*([abc])?\b/g, (m, n, suf) => {
+    const num = { iii: 'tree', 3: 'tree', ii: 'two', 2: 'two', i: 'one', 1: 'one' }[n];
+    const sufWord = suf ? ' ' + { a: 'alfa', b: 'bravo', c: 'charlie' }[suf] : '';
+    return `category ${num}${sufWord} `;
+  });
   const keys = Object.keys(abbr).sort((a, b) => b.length - a.length);
   for (const k of keys) {
     const re = new RegExp(`([^a-z0-9])${esc(k)}(?=[^a-z0-9]|$)`, 'g');
@@ -62,18 +94,23 @@ function atomsOf(words) {
   for (const w of words) {
     if (DOT[w]) { out.push({ k: '.', raw: w }); continue; }
     if (w in NUMW) { out.push({ k: 'd', d: NUMW[w], raw: w }); continue; }
+    if (w in TENS) { out.push({ k: 't', d: TENS[w], raw: w }); continue; }
     if (w in MULT) { out.push({ k: 'm', m: MULT[w], raw: w }); continue; }
     if (LETTER[w]) { out.push({ k: 'l', c: LETTER[w], raw: w }); continue; }
-    if (/^\d+(\.\d+)?$/.test(w)) {                    // "2500" / "121.5"
-      let buf = '';
-      for (const ch of w) {
-        if (ch === '.') {
-          if (buf) out.push({ k: 'd', d: +buf, raw: w });
-          buf = '';
-          out.push({ k: '.', raw: w });
-        } else buf += ch;
+    if (/^\d+(\.\d+)?$/.test(w)) {                    // "2500" / "121.5"：逐位入原子，
+      for (const ch of w) {                            // 否则 "10 000" 会被算成 100
+        if (ch === '.') out.push({ k: '.', raw: w });
+        else out.push({ k: 'd', d: +ch, raw: w });
       }
-      if (buf) out.push({ k: 'd', d: +buf, raw: w });
+      continue;
+    }
+    const dl = w.match(/^(\d+)([a-z])$/);              // 跑道号粘连：36r / 09c
+    if (dl) {
+      for (const ch of dl[1]) out.push({ k: 'd', d: +ch, raw: w });
+      // 跑道后缀粘连：36r 是 Whisper 的写法，用户读的是 right，不是字母 r
+      const suf = { l: 'left', c: 'center', r: 'right' }[dl[2]];
+      if (suf) out.push({ k: 'w', s: suf, raw: w });
+      else out.push({ k: 'l', c: dl[2], raw: w });
       continue;
     }
     if (/^[a-z]$/.test(w)) { out.push({ k: 'l', c: w, raw: w }); continue; }
@@ -85,7 +122,8 @@ function atomsOf(words) {
 function intOf(list) {
   let total = 0, cur = 0;
   for (const a of list) {
-    if (a.k === 'd') cur = cur * 10 + a.d;
+    if (a.k === 't') cur += a.d;                       // twenty four -> 24
+    else if (a.k === 'd') cur = cur * 10 + a.d;
     else if (a.m === 100) cur = (cur || 1) * 100;
     else { total += (cur || 1) * 1000; cur = 0; }
   }
@@ -98,10 +136,10 @@ function unitsOf(atoms) {
   let i = 0;
   while (i < atoms.length) {
     const a = atoms[i];
-    if (a.k === 'd' || a.k === 'm' || a.k === '.') {
+    if (a.k === 'd' || a.k === 't' || a.k === 'm' || a.k === '.') {
       const run = [];
       let j = i;
-      while (j < atoms.length && (atoms[j].k === 'd' || atoms[j].k === 'm' || atoms[j].k === '.')) {
+      while (j < atoms.length && (atoms[j].k === 'd' || atoms[j].k === 't' || atoms[j].k === 'm' || atoms[j].k === '.')) {
         run.push(atoms[j]); j++;
       }
       // 以小数点切分整数/小数两段
@@ -204,7 +242,10 @@ export function compare(expected, hyp, abbr = {}) {
       // 一边是数字写法、一边是读法词（3000 / three thousand）→ 视为一致；
       // 两边都用读法词则比较原文，tree/three 属于读音差异
       const eDigit = /\d/.test(e.raw), hDigit = /\d/.test(h.raw);
-      const same = eDigit !== hDigit ? true : e.raw === h.raw;
+      // 字母单元内容相同即一致：bravo kilo mike / BKM、alfa / alpha 不是读音问题
+      const same = e.kind === 'letters' && h.kind === 'letters'
+        ? true
+        : eDigit !== hDigit ? true : e.raw === h.raw;
       items.push({
         cls: same ? 'ok' : 'pron',
         exp: e.raw, hyp: h.raw, expS: e.s, hypS: h.s,

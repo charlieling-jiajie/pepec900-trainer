@@ -243,3 +243,14 @@ export function scoreWords(costs) {
     return Math.max(5, Math.min(100, Math.round(100 - 26 * Math.max(0, z - 0.35))));
   });
 }
+
+/**
+ * 总分绝对上限：句内相对分在短句/整句均匀偏离时会虚高
+ * （如 2 词句录到噪声，相对分仍可达 90+）。
+ * meanCost 为逐词平均 DTW 代价：同音色变换实测 <1.6，异句约 4，噪声约 8。
+ * 3 以内不封顶，其后线性下降，8 时封顶约 40。阈值待真机样本校准。
+ */
+export function overallCap(meanCost) {
+  if (!isFinite(meanCost) || meanCost <= 3) return 100;
+  return Math.max(5, Math.round(100 - (meanCost - 3) * 12));
+}
