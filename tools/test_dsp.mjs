@@ -1,5 +1,5 @@
 // Node 自检：验证 FFT / 梅尔 / DTW / 逐词打分链路
-import { logMel, trimSilence, cmvn, dtw, wordCosts, wordRangesBySyllable, scoreWords } from '../web/lib/dsp.js';
+import { logMel, trimSilence, cmvn, dtw, wordCosts, wordRangesBySyllable, scoreWords, overallCap } from '../web/lib/dsp.js';
 
 const SR = 16000;
 const F0 = [140, 180, 120, 210, 160];      // 每个"词"的基频
@@ -84,4 +84,12 @@ console.log(Math.abs(r0.norm) < 0.05 && sc1.indexOf(Math.min(...sc1)) === 2 && o
     }
   }
   console.log('PASS 不同帧数 DTW 路径与打分均正常（120/75、75/120、200/199、120/120）');
+}
+
+// ---- 回归：总分绝对上限（短句噪声不能靠相对分拿高分）----
+{
+  const cases = [[0,100],[1.6,100],[3,100],[4.15,86],[8.3,36]];
+  const ok = cases.every(([c,want]) => overallCap(c) === want);
+  console.log(ok ? 'PASS overallCap' : 'FAIL overallCap ' + cases.map(([c]) => overallCap(c)).join(','));
+  if (!ok) process.exitCode = 1;
 }

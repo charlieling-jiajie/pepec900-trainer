@@ -36,10 +36,40 @@ const cases = [
     want: { ok: 8, sub: 1, miss: 0 },
   },
   {
-    name: '多读',
+    name: '多读（standby 展开为 stand by 后多 3 个单元）',
     exp: 'stand by',
     hyp: 'stand by standby now',
-    want: { extra: 2 },
+    want: { extra: 3 },
+  },
+  {
+    name: '跑道号粘连（36R / 09C）',
+    exp: 'runway tree six right',
+    hyp: 'Runway 36R',
+    want: { ok: 3, pron: 0, sub: 0, miss: 0, extra: 0 },
+  },
+  {
+    name: '千分位逗号（10,000）',
+    exp: 'one zero thousand',
+    hyp: '10,000',
+    want: { ok: 1, pron: 0, sub: 0, miss: 0, extra: 0 },
+  },
+  {
+    name: '复合词拆写（take off / push back）',
+    exp: 'cleared for takeoff request pushback',
+    hyp: 'cleared for take off request push back',
+    want: { ok: 7, pron: 0, sub: 0, miss: 0, extra: 0 },
+  },
+  {
+    name: '缩写兜底展开（LOC / HUR / CAT IIIB）',
+    exp: 'localizer hotel uniform romeo category tree bravo',
+    hyp: 'LOC HUR CAT IIIB',
+    want: { ok: 5, pron: 0, sub: 0, miss: 0, extra: 0 },
+  },
+  {
+    name: 'x-ray 写法变体',
+    exp: 'lima x-ray',
+    hyp: 'LX',
+    want: { ok: 2, pron: 0, sub: 0, miss: 0, extra: 0 },
   },
   {
     name: '完全一致',

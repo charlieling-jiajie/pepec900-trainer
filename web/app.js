@@ -1,10 +1,10 @@
-import CORPUS from './data/corpus.js?v=18';
-import { compare } from './lib/diff.js?v=18';
-import { asrEnv, transcribe } from './lib/asr.js?v=18';
-import { track } from './lib/track.js?v=18';
-import { logMel, trimSilence, cmvn, dtw, wordCosts, wordRangesBySyllable, scoreWords } from './lib/dsp.js?v=18';
+import CORPUS from './data/corpus.js?v=19';
+import { compare } from './lib/diff.js?v=19';
+import { asrEnv, transcribe } from './lib/asr.js?v=19';
+import { track } from './lib/track.js?v=19';
+import { logMel, trimSilence, cmvn, dtw, wordCosts, wordRangesBySyllable, scoreWords, overallCap } from './lib/dsp.js?v=19';
 
-const ASSET_V = '?v=18';   // 换语料或换音色时递增，强制绕过浏览器缓存
+const ASSET_V = '?v=19';   // 换语料或换音色时递增，强制绕过浏览器缓存
 
 const S = CORPUS.sentences;
 const CH = CORPUS.meta.chapters;
@@ -21,6 +21,10 @@ const st = {
   reveal: false,        // 是否显示原文
   showSpoken: false,    // 评分后显示「应读」与逐词高亮
   last: null,           // 上次评分结果
+  gen: 0,               // 句子代次：异步评分/识别完成时校验，防结果串句
+  starting: false,      // getUserMedia 进行中，防连点开两路流
+  lastUser: null,
+  lastSentence: null,
   db: load(),
 };
 
@@ -105,6 +109,7 @@ function renderBar() {
   ].map(it => `<span class="chip ${st.order === it.k ? 'on' : ''}" data-o="${it.k}">${it.t}</span>`).join('');
 
   el.chapterBar.querySelectorAll('[data-f]').forEach(n => n.onclick = () => {
+    if (st.recording || st.starting) return;
     st.filter = n.dataset.f; renderBar(); next();
   });
   el.modeBar.querySelectorAll('[data-o]').forEach(n => n.onclick = () => {
@@ -113,7 +118,13 @@ function renderBar() {
 }
 
 function renderSentence(s) {
+  st.gen++;
   st.idx = s.id;
+  st.lastUser = null;
+  st.lastSentence = null;
+  el.asrOut.hidden = true;
+  el.asrOut.innerHTML = '';
+  refreshASRGate();
   st.db.seen.push(s.id);
   if (st.db.seen.length > 400) st.db.seen = st.db.seen.slice(-300);
   save();
@@ -168,13 +179,14 @@ function initWeChatGuide() {
   }
 }
 
-function initASRGate() {
+function refreshASRGate() {
   const env = asrEnv();
   if (!env.ok) {
     el.asrBtn.disabled = true;
     el.asrStatus.textContent = env.reason;
-  } else if (env.warn) {
-    el.asrStatus.textContent = env.warn;
+  } else {
+    el.asrBtn.disabled = false;
+    el.asrStatus.textContent = env.warn || '';
   }
 }
 
@@ -267,23 +279,36 @@ function pickMime() {
   return candidates.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';
 }
 
+let recGen = 0, recSentence = null;
+
 async function startRec() {
-  if (st.recording) return;
+  if (st.recording || st.starting) return;
+  st.starting = true;
+  el.rec.disabled = true; el.again.disabled = true;
   audio.pause();
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
   } catch (e) {
+    st.starting = false;
+    el.rec.disabled = false; el.again.disabled = false;
     el.warn.classList.add('on');
     el.warn.textContent = '无法访问麦克风：' + (e && e.message ? e.message : e) + '。请检查浏览器权限（需 https 或 localhost）。';
     return;
   }
   chunks = [];
+  recGen = st.gen;
+  recSentence = S.find(x => x.id === st.idx) || null;
   const mime = pickMime();
   try {
-    mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    const opts = { audioBitsPerSecond: 128000 };
+    if (mime) opts.mimeType = mime;
+    try { mr = new MediaRecorder(stream, opts); }
+    catch { mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
   } catch (e) {
+    st.starting = false;
+    el.rec.disabled = false; el.again.disabled = false;
     el.warn.classList.add('on');
     el.warn.textContent = '本机不支持录音：' + (e && e.message ? e.message : e) + '。请改用系统浏览器（Safari / Chrome）打开。';
     stream.getTracks().forEach(t => t.stop());
@@ -292,14 +317,23 @@ async function startRec() {
   mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   mr.onstop = onRecStop;
 
-  const a = await ensureAC();
-  srcNode = a.createMediaStreamSource(stream);
-  analyser = a.createAnalyser();
-  analyser.fftSize = 1024;
-  srcNode.connect(analyser);
-
-  recFinalized = false;
-  mr.start(120);
+  try {
+    const a = await ensureAC();
+    srcNode = a.createMediaStreamSource(stream);
+    analyser = a.createAnalyser();
+    analyser.fftSize = 1024;
+    srcNode.connect(analyser);
+    recFinalized = false;
+    mr.start(120);
+  } catch (e) {
+    st.starting = false;
+    el.rec.disabled = false; el.again.disabled = false;
+    stopStreamTracks();
+    el.warn.classList.add('on');
+    el.warn.textContent = '录音启动失败：' + (e && e.message ? e.message : e) + '。请改用系统浏览器（Safari / Chrome）打开。';
+    return;
+  }
+  st.starting = false;
   st.recording = true;
   el.rec.classList.add('rec-on');
   el.rec.disabled = true; el.play.disabled = true;
@@ -340,7 +374,7 @@ function stopRec() {
   clearInterval(recTimer);
   cancelAnimationFrame(rafId);
   el.rec.classList.remove('rec-on');
-  el.rec.disabled = false; el.play.disabled = false; el.stop.disabled = true;
+  el.rec.disabled = false; el.again.disabled = false; el.play.disabled = false; el.stop.disabled = true;
   try { if (mr && mr.state !== 'inactive') mr.stop(); } catch {}
   // iOS / X5 内核：onstop 可能不触发，3 秒后兜底走一次评分
   clearTimeout(stopWatchdog);
@@ -362,6 +396,8 @@ async function onRecStop() {
   const blob = new Blob(chunks, { type });
   el.meter.classList.remove('on');
   if (blob.size < 2000) {
+    st.lastUser = null; st.lastSentence = null;
+    el.asrOut.hidden = true; el.asrOut.innerHTML = '';
     el.result.classList.add('on'); el.scoreVal.textContent = '—';
     el.verdict.textContent = '录音太短或没有采集到声音，请重录。';
     return;
@@ -370,7 +406,7 @@ async function onRecStop() {
   el.scoreVal.textContent = '…';
   el.verdict.textContent = '正在比对…';
   try {
-    await score(blob);
+    await score(blob, recSentence, recGen);
   } catch (e) {
     el.scoreVal.textContent = '—';
     el.verdict.textContent = describeError(e);
@@ -422,12 +458,18 @@ async function decodeTo16k(arrayBuffer) {
   return out.getChannelData(0).slice();
 }
 
+const REF_CACHE_MAX = 12;   // 手机内存有限：只留最近 12 句解码结果
 async function refSamples(id) {
-  if (refCache.has(id)) return refCache.get(id);
+  if (refCache.has(id)) {
+    const v = refCache.get(id);
+    refCache.delete(id); refCache.set(id, v);   // LRU 触摸
+    return v;
+  }
   const r = await fetch(`audio/${id}.mp3${ASSET_V}`);
   if (!r.ok) throw new Error('缺少参考音 ' + id + '.mp3');
   const samples = await decodeTo16k(await r.arrayBuffer());
   refCache.set(id, samples);
+  while (refCache.size > REF_CACHE_MAX) refCache.delete(refCache.keys().next().value);
   return samples;
 }
 
@@ -441,12 +483,13 @@ function feats(samples) {
   return { n: cmvn(cut) };
 }
 
-async function score(blob) {
-  const s = S.find(x => x.id === st.idx);
+async function score(blob, sentence, gen) {
+  const s = sentence || S.find(x => x.id === st.idx);
   const [ref, user] = await Promise.all([
     refSamples(s.id),
     blob.arrayBuffer().then(decodeTo16k),
   ]);
+  if (gen !== undefined && gen !== st.gen) return;   // 已切句：丢弃，避免串句
 
   const A = feats(ref), B = feats(user);
   const ranges = wordRangesBySyllable(s.syl, A.n.length, s.gaps || []);
@@ -456,6 +499,8 @@ async function score(blob) {
   if (!sc.length) throw new Error('未取到有效音频帧，请重录');
 
   st.lastUser = user; st.lastSentence = s;
+  el.asrOut.hidden = true; el.asrOut.innerHTML = '';
+  refreshASRGate();
   const refDur = ref.length / 16000, userDur = user.length / 16000;
   const ratio = userDur / refDur;
 
@@ -473,7 +518,8 @@ async function score(blob) {
   // 分数
   const mean = sc.reduce((x, y) => x + y, 0) / sc.length;
   const dim = sc.filter(v => v < 62).length;
-  const overall = Math.round(Math.max(0, mean - dim * 1.6));
+  const meanCost = costs.reduce((x, y) => x + y, 0) / costs.length;
+  const overall = Math.round(Math.max(0, Math.min(mean - dim * 1.6, overallCap(meanCost))));
   el.scoreVal.textContent = overall;
   el.scoreLabel.textContent = '句内相对评分（v1.0 声学比对）';
   el.detail.innerHTML = `偏差词 <b>${dim}</b> / ${sc.length} · 语速比 <b>${ratio.toFixed(2)}×</b> · 时长 <b>${userDur.toFixed(1)}s</b> / ${refDur.toFixed(1)}s`;
@@ -507,8 +553,8 @@ async function score(blob) {
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const CLS_TXT = { ok: '一致', pron: '读音', sub: '用词', miss: '漏读', extra: '多读' };
 
-function renderASR(text) {
-  const s = st.lastSentence;
+function renderASR(text, sentence) {
+  const s = sentence || st.lastSentence;
   const r = compare(s.spoken, text, CORPUS.meta.abbr || {});
   const k = r.stats;
   const diffN = k.pron + k.sub + k.miss + k.extra;
@@ -537,22 +583,28 @@ async function runASR() {
   const env = asrEnv();
   if (!env.ok) { el.asrStatus.textContent = env.reason; return; }
   if (!st.lastUser) { el.asrStatus.textContent = '请先录音'; return; }
+  const gen = st.gen, sentence = st.lastSentence, user = st.lastUser;
   el.asrBtn.disabled = true;
   el.asrOut.hidden = true;
   try {
-    let shown = 0;
-    const text = await transcribe(st.lastUser, (p) => {
+    const files = new Map();
+    let shown = -1;
+    const text = await transcribe(user, (p) => {
       if (!p) return;
       if (p.status === 'progress' && p.total) {
-        const pct = Math.round(p.loaded / p.total * 100);
+        files.set(p.file || 'model', [p.loaded, p.total]);
+        let loaded = 0, total = 0;
+        for (const [l, t] of files.values()) { loaded += l; total += t; }
+        const pct = total ? Math.round(loaded / total * 100) : 0;
         if (pct !== shown) { shown = pct; el.asrStatus.textContent = `下载识别模型 ${pct}%（约 43MB，仅首次）`; }
       } else if (p.status === 'ready') {
         el.asrStatus.textContent = '识别中…';
       }
     });
+    if (gen !== st.gen) return;   // 识别期间已切句：丢弃结果
     el.asrStatus.textContent = '';
     try {
-      renderASR(text);
+      renderASR(text, sentence);
       track('asr');
     } catch (e2) {
       console.error('[diff]', e2);
@@ -564,7 +616,7 @@ async function runASR() {
     el.asrStatus.textContent = '识别失败：' + (e && e.message ? e.message : e)
       + (head ? ' ｜ ' + head.slice(0, 160) : '');
   } finally {
-    el.asrBtn.disabled = false;
+    if (gen === st.gen) refreshASRGate();
   }
 }
 
@@ -582,6 +634,7 @@ el.reveal.onclick = () => {
 };
 
 function next() {
+  if (st.recording || st.starting) return;
   const s = pick();
   if (!s) {
     el.textWrap.classList.remove('hide');
@@ -610,7 +663,7 @@ window.addEventListener('resize', () => { fitCanvas(); drawIdle(); });
 
 /* ---------------- 启动 ---------------- */
 renderBar();
-initASRGate();
+refreshASRGate();
 initWeChatGuide();
 armAudioUnlock();
 next();
