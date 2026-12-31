@@ -168,11 +168,11 @@ PRON = {
     "pou": "papa oscar uniform",
     "qnh": "q n h",
     "ra": "r a",
-    "rnav": "ar nav",
+    "rnav": "are nav",
     "rnp": "r n p",
     "rvr": "r v r",
     "rvsm": "r v s m",
-    "selcal": "selcal",
+    "selcal": "sell cal",
     "sha": "sierra hotel alfa",
     "sid": "s i d",
     "sigmet": "sig met",
@@ -205,7 +205,7 @@ WORD_ABBR = {
     "FL": "flight level",
     "NOTAM": "notam", "CAVOK": "cavok", "METAR": "metar", "TAF": "taf",
     "SIGMET": "sig met",
-    "EICAS": "eicas", "ECAM": "ecam", "ETOPS": "etops", "SELCAL": "selcal",
+    "EICAS": "eicas", "ECAM": "ecam", "ETOPS": "etops", "SELCAL": "sell cal",
     "MAYDAY": "mayday", "PAN": "pan", "WILCO": "wilco", "ROGER": "roger",
     "NOT": "not",
 }
@@ -213,7 +213,7 @@ WORD_ABBR = {
 # 按「词」读的特定缩写
 SPECIAL = {
     "LOC": "localizer",
-    "RNAV": "ar nav",
+    "RNAV": "are nav",
     "TCAS": "t cas",
     "RAIM": "raim",
 }
