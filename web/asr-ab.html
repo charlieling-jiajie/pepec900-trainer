@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASR 对比 demo：Whisper-tiny.en vs TinyASR (en)</title>
+<style>
+  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;padding:16px;background:#f6f7f9;color:#1c1e21;line-height:1.55}
+  h1{font-size:19px;margin:4px 0 2px}
+  .sub{color:#666;font-size:13px;margin-bottom:14px}
+  .card{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  select{width:100%;font-size:16px;padding:10px;border-radius:8px;border:1px solid #ccc;background:#fff}
+  .target{font-size:18px;font-weight:600;margin:10px 0 4px}
+  button{font-size:16px;padding:12px 18px;border:0;border-radius:10px;background:#1677ff;color:#fff;cursor:pointer}
+  button:disabled{background:#b9c6d6}
+  button.ghost{background:#eef2f7;color:#1c1e21}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .name{font-weight:700}
+  .meta{color:#888;font-size:12px}
+  .out{font-size:17px;margin-top:6px;word-break:break-word;min-height:26px}
+  #status{font-size:14px;color:#444;min-height:22px;margin:8px 0}
+  .rec{background:#e5484d!important}
+</style>
+</head>
+<body>
+<h1>ASR 对比 demo</h1>
+<div class="sub">Whisper-tiny.en（现用，纯英语） vs TinyASR 英语包（en 模式，INT4 约 33MB）。同一段录音，两个引擎各识别一次。首次需下载两个模型（合计约 76MB），请用 Wi-Fi。录音只在本机处理。</div>
+
+<div class="card">
+  <select id="sent"></select>
+  <div class="target" id="target"></div>
+  <div class="row">
+    <button class="ghost" id="play">▶ 听参考音</button>
+    <button class="ghost" id="ref">用参考音测</button>
+    <button id="rec">● 开始录音</button>
+  </div>
+  <div id="status">选一句，听参考音，然后录你读的。</div>
+</div>
+
+<div class="card">
+  <span class="name">Whisper-tiny.en</span> <span class="meta" id="wmeta"></span>
+  <div class="out" id="wout">—</div>
+</div>
+<div class="card">
+  <span class="name">TinyASR (en)</span> <span class="meta" id="tmeta"></span>
+  <div class="out" id="tout">—</div>
+</div>
+
+<script type="module">
+const SITE = 'https://charlieling-jiajie.github.io/pepec900-trainer/';
+const SENTENCES = [
+  [1,   'Maintaining FL310.'],
+  [100, 'I read you 5.'],
+  [361, 'Request RNAV approach.'],
+  [363, 'Cleared for LDA approach Runway 24.'],
+  [364, 'Unable RNAV due equipment, request conventional arrival.'],
+  [439, 'SELCAL CODE EFFG, request SELCAL check.'],
+  [87,  'Cleared to destination, BK02 RNAV Departure, initially 3000 feet, departure frequency 125.4, squawk 3311.'],
+  [468, 'We have a navigation map shift, unable to perform the RNAV approach. Request radar vectors.'],
+];
+const $ = id => document.getElementById(id);
+const sel = $('sent');
+for (const [id, text] of SENTENCES) {
+  const o = document.createElement('option');
+  o.value = id; o.textContent = `#${id} ${text}`;
+  sel.appendChild(o);
+}
+const showTarget = () => { $('target').textContent = SENTENCES.find(s => s[0] == sel.value)[1]; };
+sel.onchange = showTarget; showTarget();
+$('play').onclick = () => new Audio(SITE + 'audio/' + sel.value + '.mp3').play();
+$('ref').onclick = async () => {
+  const r = await fetch(SITE + 'audio/' + sel.value + '.mp3');
+  await recognize(await r.blob());
+};
+const status = s => { $('status').textContent = s; };
+
+/* ---------- Whisper-tiny.en（与正式站同一套 lib + 模型） ---------- */
+let whisperPipe = null;
+async function loadWhisper() {
+  if (whisperPipe) return whisperPipe;
+  status('下载 Whisper-tiny.en 模型（约 43MB）…');
+  const mod = await import(SITE + 'lib/transformers/transformers.min.js');
+  const { pipeline, env } = mod;
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = SITE + 'models/';
+  env.backends.onnx.wasm.wasmPaths = SITE + 'lib/transformers/';
+  env.backends.onnx.wasm.numThreads = 1;
+  whisperPipe = await pipeline('automatic-speech-recognition', 'whisper-tiny-en', { quantized: true });
+  return whisperPipe;
+}
+async function runWhisper(samples) {
+  const asr = await loadWhisper();
+  const t = performance.now();
+  const maxNew = Math.min(224, Math.max(32, Math.ceil(samples.length / 16000 * 10) + 10));
+  const out = await asr(new Float32Array(samples), { num_beams: 5, max_new_tokens: maxNew });
+  return { text: String(out?.text || '').trim(), ms: performance.now() - t };
+}
+
+/* ---------- TinyASR 英语包（en 模式） ---------- */
+const HF = 'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/';
+let tiny = null;
+async function gunzip(buf) {
+  const b = new Uint8Array(buf, 0, 2);
+  if (b[0] !== 0x1f || b[1] !== 0x8b) return buf;
+  return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+async function fetchBuf(url, label) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(label + ' 下载失败 ' + r.status);
+  const total = +r.headers.get('content-length') || 0;
+  const reader = r.body.getReader(); const chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    if (total) status(`下载 ${label}… ${(got/1048576).toFixed(1)} / ${(total/1048576).toFixed(1)} MB`);
+  }
+  const buf = new Uint8Array(got); let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  return buf.buffer;
+}
+async function loadTiny() {
+  if (tiny) return tiny;
+  status('下载 TinyASR 引擎…');
+  const [wasm, modelGz, vadGz] = await Promise.all([
+    fetchBuf('https://cdn.jsdelivr.net/gh/dkaraush/tinyasr@main/web/tinyasr.wasm', 'TinyASR 引擎'),
+    fetchBuf(HF + 'en-ru-uk.tzf.gz', 'TinyASR 英语包（约 33MB）'),
+    fetchBuf(HF + 'silero_vad.onnx.gz', 'VAD'),
+  ]);
+  status('加载 TinyASR…');
+  const [model, vad] = await Promise.all([gunzip(modelGz), gunzip(vadGz)]);
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { now: () => performance.now() / 1000 } });
+  const x = instance.exports;
+  const mem = () => new Uint8Array(x.memory.buffer);
+  const str = p => { const m = mem(); let e = p; while (m[e]) e++; return new TextDecoder().decode(m.subarray(p, e)); };
+  const put = b => { const p = x.tinyasr_alloc(b.length); mem().set(b, p); return [p, b.length]; };
+  const a = put(new Uint8Array(model)), v = put(new Uint8Array(vad)), err = x.tinyasr_alloc(256);
+  const M = x.tinyasr_load(a[0], a[1], v[0], v[1], err, 256);
+  const e = str(err);
+  if (!M) throw new Error('TinyASR 加载失败：' + e);
+  tiny = { x, M, mem, str, put };
+  return tiny;
+}
+async function runTiny(samples) {
+  const { x, M, mem, str, put } = await loadTiny();
+  const t = performance.now();
+  const l = put(new TextEncoder().encode('en\0')), err = x.tinyasr_alloc(512);
+  mem()[err] = 0;
+  const f = x.tinyasr_file_new(M, l[0], 4, err, 512); // beam=4 全上下文二遍，与开发者基准口径一致
+  if (!f) throw new Error(str(err));
+  const words = [];
+  const drain = () => { let r; while ((r = x.tinyasr_file_next(f))) words.push(...JSON.parse(str(r))); };
+  for (let off = 0; off < samples.length; off += 80000) {
+    const ch = samples.subarray(off, Math.min(off + 80000, samples.length));
+    const p = x.tinyasr_alloc(ch.length * 4);
+    new Float32Array(x.memory.buffer, p, ch.length).set(ch);
+    x.tinyasr_file_push(f, p, ch.length);
+    x.tinyasr_dealloc(p, ch.length * 4);
+    drain();
+  }
+  x.tinyasr_file_finish(f); drain();
+  x.tinyasr_file_free(f);
+  return { text: words.map(w => w.text).join(' '), ms: performance.now() - t };
+}
+
+/* ---------- 录音 ---------- */
+let recorder = null, chunks = [];
+$('rec').onclick = async () => {
+  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => chunks.push(e.data);
+    recorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      $('rec').textContent = '● 开始录音'; $('rec').classList.remove('rec');
+      await recognize(new Blob(chunks, { type: recorder.mimeType }));
+    };
+    recorder.start();
+    $('rec').textContent = '■ 停止并识别'; $('rec').classList.add('rec');
+    status('录音中…读完点停止。');
+  } catch (e) { status('无法录音：' + e.message + '（需 HTTPS + 麦克风授权）'); }
+};
+async function to16k(blob) {
+  const buf = await blob.arrayBuffer();
+  const ctx = new OfflineAudioContext(1, 16000 * 60, 16000);
+  const audio = await ctx.decodeAudioData(buf);
+  const src = ctx.createBufferSource(); src.buffer = audio;
+  src.connect(ctx.destination); src.start();
+  const rendered = await ctx.startRendering();
+  const ch = rendered.getChannelData(0);
+  let end = ch.length;
+  while (end > 0 && Math.abs(ch[end - 1]) < 1e-4) end--;
+  return ch.subarray(0, end);
+}
+async function recognize(blob) {
+  $('rec').disabled = true;
+  try {
+    const samples = await to16k(blob);
+    status(`录音 ${(samples.length/16000).toFixed(1)} 秒，识别中…`);
+    $('wout').textContent = '…'; $('tout').textContent = '…';
+    // 先跑 TinyASR（快），再跑 Whisper；任一失败不影响另一个
+    try {
+      const r = await runTiny(samples);
+      $('tout').textContent = r.text || '（空）';
+      $('tmeta').textContent = `识别耗时 ${(r.ms/1000).toFixed(2)}s`;
+    } catch (e) { $('tout').textContent = '出错：' + e.message; }
+    try {
+      const r = await runWhisper(samples);
+      $('wout').textContent = r.text || '（空）';
+      $('wmeta').textContent = `识别耗时 ${(r.ms/1000).toFixed(2)}s`;
+    } catch (e) { $('wout').textContent = '出错：' + e.message; }
+    status('完成。可以换一句再录，模型已缓存不用重下。');
+  } catch (e) { status('出错：' + e.message); }
+  $('rec').disabled = false;
+}
+</script>
+</body>
+</html>
