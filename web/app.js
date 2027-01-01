@@ -596,7 +596,7 @@ async function runASR() {
         let loaded = 0, total = 0;
         for (const [l, t] of files.values()) { loaded += l; total += t; }
         const pct = total ? Math.round(loaded / total * 100) : 0;
-        if (pct !== shown) { shown = pct; el.asrStatus.textContent = `下载识别模型 ${pct}%（约 43MB，仅首次）`; }
+        if (pct !== shown) { shown = pct; el.asrStatus.textContent = `下载识别模型 ${pct}%（约 35MB，仅首次）`; }
       } else if (p.status === 'ready') {
         el.asrStatus.textContent = '识别中…';
       }

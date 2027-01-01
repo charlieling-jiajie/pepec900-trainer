@@ -37,6 +37,8 @@ const COMPOUND = {
   dont: 'do not', doesnt: 'does not', cant: 'can not', wont: 'will not',
   isnt: 'is not', arent: 'are not', didnt: 'did not', havent: 'have not',
   willco: 'wilco',
+  // TinyASR 常见写法（2027-01-01 支路实测）
+  selkal: 'sell cal', foxtrott: 'foxtrot', calcode: 'cal code',
 };
 // 语料 meta.abbr 之外的兜底展开（与 data/pron.txt / build_corpus.py 保持一致）
 const DEFAULT_ABBR = {
